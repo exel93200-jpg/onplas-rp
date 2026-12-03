@@ -1,0 +1,68 @@
+name: Deploy ONE PLACE RP to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The real website is prebuilt in public/. Next's root rewrite is
+      # server-only; a Next export displays the unused v0 placeholder instead.
+      - name: Prepare the original static website
+        run: |
+          mkdir _site
+          cp -a public/. _site/
+          # Pages already serves _site at /onplas-rp/. Flatten this directory
+          # so existing /onplas-rp/assets and /onplas-rp/images URLs resolve once.
+          cp -a public/onplas-rp/. _site/
+          rm -rf _site/onplas-rp
+          sed -i 's|href="/favicon.svg"|href="/onplas-rp/favicon.svg"|' _site/index.html
+          touch _site/.nojekyll
+      - name: Verify local entry-point assets
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from html.parser import HTMLParser
+          from urllib.parse import urlsplit
+          root = Path('_site')
+          class Assets(HTMLParser):
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  for key in ('src', 'href'):
+                      url = attrs.get(key, '')
+                      if url.startswith('/onplas-rp/'):
+                          path = root / urlsplit(url).path.removeprefix('/onplas-rp/')
+                          assert path.exists(), f'Missing asset: {url}'
+          Assets().feed((root / 'index.html').read_text())
+          assert not (root / 'onplas-rp').exists(), 'Duplicated base path'
+          assert 'Your v0 generation' not in (root / 'index.html').read_text()
+          print('All entry-point assets exist; no duplicated base path or v0 placeholder.')
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
